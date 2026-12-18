@@ -9,6 +9,8 @@ def test_is_allowed_rejects_non_https_and_host_suffix_spoofing():
     assert download.is_allowed("https://instagram.fcdn.net/image.jpg")
     assert not download.is_allowed("http://scontent.cdninstagram.com/image.jpg")
     assert not download.is_allowed("https://cdninstagram.com.attacker.example/image.jpg")
+    assert not download.is_allowed("https://instagram.fcdn.net.attacker.example/image.jpg")
+    assert not download.is_allowed("https://notfcdn.net/image.jpg")
     assert not download.is_allowed("https://user:pass@scontent.cdninstagram.com/image.jpg")
     assert not download.is_allowed("https://scontent.cdninstagram.com:8443/image.jpg")
 

@@ -28,7 +28,7 @@ def is_allowed(url: str) -> bool:
         return False
     if parsed.scheme != "https" or parsed.username or parsed.password or port not in (None, 443):
         return False
-    return any(host == suffix.lstrip(".") or host.endswith(suffix) for suffix in ALLOWED_HOSTS)
+    return any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_HOSTS)
 
 
 def _fetch_media(client: httpx.Client, url: str, max_bytes: int) -> bytes:
