@@ -1,48 +1,71 @@
-"""Bundle Instagram media into a zip the browser can save.
-
-The web UI only ever shows links to Instagram's CDN; saving a whole set (a
-photo gallery, a carousel, the stories currently up) meant clicking them one
-by one. This fetches them server-side and packs them into one archive.
-
-The URL list comes from the page, so it is treated as untrusted input: only
-Instagram's own CDN hosts are fetched (otherwise this endpoint would be an
-open proxy for any address the browser could name - including a local
-network one), and the size/count are capped.
-"""
+"""Bundle Instagram media into a zip, validating redirects and streaming under a byte cap."""
 import io
 import posixpath
 import re
 import zipfile
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
-# Instagram serves media from these (scontent-*.cdninstagram.com,
-# instagram.f*.fbcdn.net, ...). Nothing else is fetched.
-ALLOWED_HOSTS = (".cdninstagram.com", ".fbcdn.net")
+ALLOWED_HOSTS = ("cdninstagram.com", "fbcdn.net", "fcdn.net")
 MAX_FILES = 100
 MAX_TOTAL_BYTES = 300 * 1024 * 1024
 PER_FILE_TIMEOUT = 20.0
+MAX_REDIRECTS = 5
+CHUNK_SIZE = 64 * 1024
+REDIRECTS = {301, 302, 303, 307, 308}
 
 
 class DownloadError(Exception):
-    """The request cannot be served at all (nothing usable to download)."""
+    """The request cannot be served safely."""
 
 
 def is_allowed(url: str) -> bool:
     try:
         parsed = urlparse(url)
-    except ValueError:
+        host, port = (parsed.hostname or "").lower(), parsed.port
+    except (TypeError, ValueError):
         return False
-    host = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and any(host == h.lstrip(".") or host.endswith(h) for h in ALLOWED_HOSTS)
+    if parsed.scheme != "https" or parsed.username or parsed.password or port not in (None, 443):
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_HOSTS)
+
+
+def _fetch_media(client: httpx.Client, url: str, max_bytes: int) -> bytes:
+    current = url
+    for hop in range(MAX_REDIRECTS + 1):
+        if not is_allowed(current):
+            raise DownloadError("Media URL or redirect is not on an allowed Instagram CDN host.")
+        with client.stream("GET", current) as response:
+            if response.status_code in REDIRECTS:
+                location = response.headers.get("location")
+                if not location:
+                    raise DownloadError("Redirect has no Location header.")
+                if hop >= MAX_REDIRECTS:
+                    raise DownloadError("Too many CDN redirects.")
+                current = urljoin(str(response.url), location)
+                continue
+            response.raise_for_status()
+            length = response.headers.get("content-length")
+            if length:
+                try:
+                    if int(length) > max_bytes:
+                        raise DownloadError("Media item exceeds remaining archive size limit.")
+                except ValueError:
+                    pass
+            chunks, size = [], 0
+            for chunk in response.iter_bytes(chunk_size=CHUNK_SIZE):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise DownloadError("Media item exceeds remaining archive size limit.")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    raise DownloadError("Too many CDN redirects.")
 
 
 def _filename(url: str, index: int, used: set) -> str:
-    """A readable, unique name for the archive entry."""
-    path = urlparse(url).path
-    base = posixpath.basename(unquote(path)) or "media"
-    base = re.sub(r"[^\w.-]+", "_", base)[:60]
+    base = posixpath.basename(unquote(urlparse(url).path)) or "media"
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "_", base)[:60]
     if "." not in base:
         base += ".jpg"
     name = f"{index:03d}_{base}"
@@ -54,35 +77,28 @@ def _filename(url: str, index: int, used: set) -> str:
 
 
 def build_zip(urls: list) -> tuple:
-    """Fetch every allowed URL and pack it. Returns (zip bytes, report).
-
-    A file that can't be fetched doesn't fail the archive: it's listed in
-    errori.txt inside it, so a partial download is still usable.
-    """
     allowed = [u for u in urls if isinstance(u, str) and is_allowed(u)]
     skipped = len(urls) - len(allowed)
+    unique = list(dict.fromkeys(allowed))
+    skipped += max(0, len(unique) - MAX_FILES)
+    allowed = unique[:MAX_FILES]
     if not allowed:
-        raise DownloadError("No downloadable media: the URLs are not on Instagram's CDN.")
-    allowed = list(dict.fromkeys(allowed))[:MAX_FILES]  # de-duplicate, then cap
+        raise DownloadError("No downloadable media: URLs are not on Instagram's CDN.")
 
-    buffer = io.BytesIO()
-    used: set = set()
-    errors = []
-    total = 0
-    saved = 0
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:  # media is already compressed
-        with httpx.Client(timeout=PER_FILE_TIMEOUT, follow_redirects=True) as client:
-            for index, url in enumerate(allowed, start=1):
-                if total >= MAX_TOTAL_BYTES:
-                    errors.append(f"{url}\n  -> saltato: superato il limite complessivo di dimensione")
+    buffer, used, errors = io.BytesIO(), set(), []
+    total = saved = 0
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        with httpx.Client(timeout=PER_FILE_TIMEOUT, follow_redirects=False) as client:
+            for index, url in enumerate(allowed, 1):
+                remaining = MAX_TOTAL_BYTES - total
+                if remaining <= 0:
+                    errors.append(f"{url}\n  -> skipped: total archive size limit reached")
                     continue
                 try:
-                    response = client.get(url)
-                    response.raise_for_status()
-                except httpx.HTTPError as e:
-                    errors.append(f"{url}\n  -> {type(e).__name__}: {e}")
+                    content = _fetch_media(client, url, remaining)
+                except (httpx.HTTPError, DownloadError) as exc:
+                    errors.append(f"{url}\n  -> {type(exc).__name__}: {exc}")
                     continue
-                content = response.content
                 total += len(content)
                 saved += 1
                 archive.writestr(_filename(url, index, used), content)
