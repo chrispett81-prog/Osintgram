@@ -7,7 +7,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
-ALLOWED_HOSTS = (".cdninstagram.com", ".fbcdn.net")
+ALLOWED_HOSTS = (".cdninstagram.com", ".fbcdn.net", ".fcdn.net")
 MAX_FILES = 100
 MAX_TOTAL_BYTES = 300 * 1024 * 1024
 PER_FILE_TIMEOUT = 20.0
@@ -65,7 +65,7 @@ def _fetch_media(client: httpx.Client, url: str, max_bytes: int) -> bytes:
 
 def _filename(url: str, index: int, used: set) -> str:
     base = posixpath.basename(unquote(urlparse(url).path)) or "media"
-    base = re.sub(r"[^\\w.-]+", "_", base)[:60]
+    base = re.sub(r"[^\w.-]+", "_", base)[:60]
     if "." not in base:
         base += ".jpg"
     name = f"{index:03d}_{base}"
