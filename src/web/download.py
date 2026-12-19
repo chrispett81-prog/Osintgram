@@ -65,7 +65,7 @@ def _fetch_media(client: httpx.Client, url: str, max_bytes: int) -> bytes:
 
 def _filename(url: str, index: int, used: set) -> str:
     base = posixpath.basename(unquote(urlparse(url).path)) or "media"
-    base = re.sub(r"[^\\w.-]+", "_", base)[:60]
+    base = re.sub(r"[^\w.-]+", "_", base)[:60]
     if "." not in base:
         base += ".jpg"
     name = f"{index:03d}_{base}"
@@ -92,16 +92,16 @@ def build_zip(urls: list) -> tuple:
             for index, url in enumerate(allowed, 1):
                 remaining = MAX_TOTAL_BYTES - total
                 if remaining <= 0:
-                    errors.append(f"{url}\\n  -> skipped: total archive size limit reached")
+                    errors.append(f"{url}\n  -> skipped: total archive size limit reached")
                     continue
                 try:
                     content = _fetch_media(client, url, remaining)
                 except (httpx.HTTPError, DownloadError) as exc:
-                    errors.append(f"{url}\\n  -> {type(exc).__name__}: {exc}")
+                    errors.append(f"{url}\n  -> {type(exc).__name__}: {exc}")
                     continue
                 total += len(content)
                 saved += 1
                 archive.writestr(_filename(url, index, used), content)
         if errors:
-            archive.writestr("errori.txt", "\\n".join(errors))
+            archive.writestr("errori.txt", "\n".join(errors))
     return buffer.getvalue(), {"saved": saved, "failed": len(errors), "skipped": skipped, "bytes": total}
